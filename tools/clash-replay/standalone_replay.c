@@ -638,6 +638,8 @@ static int valid_live_command(GameObject *entry, int32_t current_tick) {
     }
     GameObject *base = type == SIEGE_RELEASE ? payload : get_object(&runtime.json, payload, "base");
     int32_t data = live_field(payload, "d");
+    if (type == PLACE_ATTACKER && data / 1000000 == 76) group = 76;
+    if (type == CAST_SPELL && data / 1000000 == 77) group = 77;
     if (!base || live_field(base, "t") != current_tick || data < group * 1000000 ||
         data >= (group + 1) * 1000000 || !runtime.resolve_data_row(data)) {
         return 0;
