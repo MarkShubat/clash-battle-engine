@@ -549,7 +549,18 @@ static int advance_session(ClashSession *session, int32_t tick, int32_t target_t
     ReplayContext *context = &session->context;
     while (tick < target_tick && read_integer(context->storage, 0) == 5 &&
            !(stop_at_finish && context_finished(context))) {
+#ifdef CLASH_RL_PROFILE
+        struct timespec a, b;
+        int profile = spent && spent->profile;
+        if (profile) clock_gettime(CLOCK_MONOTONIC, &a);
+#endif
         runtime.step_context(context->storage);
+#ifdef CLASH_RL_PROFILE
+        if (profile) {
+            clock_gettime(CLOCK_MONOTONIC, &b);
+            spent->step_ns += (b.tv_sec - a.tv_sec) * 1000000000LL + b.tv_nsec - a.tv_nsec;
+        }
+#endif
         int32_t next = read_integer(context->world, 0x60);
         if (next <= tick) {
             if (stop_at_finish && context_finished(context)) {

@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 import threading
+from time import perf_counter_ns
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
@@ -125,6 +126,7 @@ class _Worker:
             self.defenses_version = hello.get("defensesVersion")
             self.recall_version = hello.get("recallVersion")
             self.live_version = hello.get("liveVersion")
+            self.delta_version = hello.get("buildingDeltaVersion")
             self.spent_version = hello.get("spentVersion")
         except BaseException:
             self.close()
@@ -141,12 +143,16 @@ class _Worker:
         for line in self._process.stderr:
             self._errors.append(line.decode("utf-8", errors="replace").strip())
 
-    def _receive(self):
+    def _receive(self, timings=None):
         try:
             line = self._responses.get(timeout=REQUEST_SECONDS)
             if line is None:
                 raise EOFError
+            if timings is not None:
+                received = perf_counter_ns()
             result = json.loads(line)
+            if timings is not None:
+                timings.update(decode_ns=perf_counter_ns()-received, reply_bytes=len(line))
         except (Empty, EOFError, ValueError) as error:
             self.broken = True
             detail = " ".join(self._errors.copy())
@@ -155,7 +161,7 @@ class _Worker:
             raise SimulationError(f"The engine rejected the request (status {result.get('status')}).")
         return result
 
-    def request(self, header, data=b""):
+    def request(self, header, data=b"", timings=None):
         if self._closed:
             raise SimulationError("The connection to the native worker is closed.")
         try:
@@ -164,7 +170,7 @@ class _Worker:
         except (OSError, ValueError) as error:
             self.broken = True
             raise SimulationError("The connection to the native worker is closed.") from error
-        return self._receive()
+        return self._receive(timings)
 
     def close(self):
         if self._closed:
@@ -200,16 +206,33 @@ class ReplaySession:
         self._worker = worker
         self._closed = False
         self._previous = None
+        self.delta = False
+        self.metrics = None
+        self._base = None
         self.initial = self._update(worker.request(f"LOAD {len(document)}", document))
 
     def _request(self, command, data=b""):
         if self._closed:
             raise SimulationError("The simulation session is closed.")
+        if self.metrics is not None and command.startswith("LIVE "):
+            return self._worker.request(command, data, self.metrics)
         return self._worker.request(command, data)
 
     def _update(self, result, deployment=None):
         events = []
         frame = result["frame"]
+        if "changes" in frame:
+            if (self._base is None or self._base[0] != frame["baseTick"]
+                    or len(self._base[1]) != frame["count"]):
+                raise SimulationError("Stale building delta")
+            rows = self._base[1].copy()
+            for index, hp, maximum in frame["changes"]:
+                if not 0 <= index < len(rows):
+                    raise SimulationError("Bad building delta index")
+                rows[index] = dict(rows[index], hp=hp, maxHp=maximum)
+            result["frame"] = frame = dict(tick=frame["tick"], buildings=rows)
+        # Delta sessions expose borrowed rows. Never mutate an older snapshot.
+        self._base = (frame["tick"], frame["buildings"]) if self.delta else None
         if self._previous is not None:
             previous_tick, previous_hp = self._previous
             if deployment is not None:
@@ -284,9 +307,22 @@ class ReplaySession:
             if self._worker.spent_version != 1:
                 raise SimulationError("Worker lacks interval trap capture.")
             fields |= 512
+        if self.delta and buildings and self._base is not None:
+            if self._worker.delta_version != 1:
+                raise SimulationError("Worker lacks building delta support")
+            fields |= 256
+        if self.metrics is not None:
+            fields |= 1024
         result = self._request(f"LIVE {target_tick} {fields} {len(data)}", data)
+        if self.metrics is not None:
+            step, native, output = result.pop("profileNs")
+            self.metrics.update(step_ns=step, native_ns=native, output_ns=output,
+                                deltas=int("changes" in result.get("frame", {})))
+            started = perf_counter_ns()
         if "frame" in result:
-            return self._update(result)
+            result = self._update(result)
+        if self.metrics is not None:
+            self.metrics["update_ns"] = perf_counter_ns()-started
         return result
 
 

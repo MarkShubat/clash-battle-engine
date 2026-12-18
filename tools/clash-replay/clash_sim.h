@@ -222,6 +222,10 @@ int clash_live_visual(ClashSession *session, int32_t target_tick, const char *co
 typedef struct {
     int32_t count;
     int32_t ids[512];
+#ifdef CLASH_RL_PROFILE
+    int profile;
+    int64_t step_ns;
+#endif
 } ClashSpent;
 // Unique traps seen on even ticks in (current_tick, target_tick].
 int clash_live_interval(ClashSession *session, int32_t target_tick, const char *commands, int32_t length,

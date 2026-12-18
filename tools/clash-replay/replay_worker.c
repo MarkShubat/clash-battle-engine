@@ -22,6 +22,11 @@ enum { MAX_DOCUMENT = 16 * 1024 * 1024, MAX_HEADER = 128 + 12 * CLASH_VISUAL_SAM
 enum { VIEW_HEALTH = 1, VIEW_DESTRUCTION = 2 };
 enum { LIVE_BUILDINGS = 1, LIVE_ACTORS = 2, LIVE_ACTOR_HEALTH = 4, LIVE_PROJECTILES = 8, LIVE_SPELLS = 16, LIVE_DEFENSES = 32,
        LIVE_RECALL_GROUPS = 64, LIVE_ACTOR_VISUALS = 128, LIVE_SPENT = 512,
+#ifdef CLASH_RL_PROFILE
+       LIVE_PROFILE = 1024,
+#else
+       LIVE_PROFILE = 0,
+#endif
 #ifdef CLASH_LIVE_DELTA
        LIVE_BUILDING_DELTA = 256,
 #else
@@ -579,6 +584,14 @@ static void step_session(ClashSession *session, char **rest) {
     }
 }
 
+#ifdef CLASH_RL_PROFILE
+static long long profile_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1000000000LL + ts.tv_nsec;
+}
+#endif
+
 static int step_live_session(ClashSession *session, char **rest) {
     int32_t tick = number(rest);
     int32_t fields = number(rest);
@@ -592,9 +605,10 @@ static int step_live_session(ClashSession *session, char **rest) {
         send_status(400);
         return 0;
     }
-    if (tick < 0 || fields < 0 || (fields & ~(LIVE_SPENT | LIVE_BUILDINGS | LIVE_ACTORS | LIVE_ACTOR_HEALTH | LIVE_PROJECTILES |
+    if (tick < 0 || fields < 0 || (fields & ~(LIVE_PROFILE | LIVE_SPENT | LIVE_BUILDINGS | LIVE_ACTORS | LIVE_ACTOR_HEALTH | LIVE_PROJECTILES |
                                            LIVE_SPELLS | LIVE_DEFENSES | LIVE_RECALL_GROUPS | LIVE_ACTOR_VISUALS |
                                            LIVE_BUILDING_DELTA)) ||
+        ((fields & LIVE_PROFILE) && !(fields & LIVE_SPENT)) ||
         ((fields & LIVE_BUILDING_DELTA) && !(fields & LIVE_BUILDINGS)) ||
         ((fields & (LIVE_ACTOR_HEALTH | LIVE_ACTOR_VISUALS)) && !(fields & LIVE_ACTORS))) {
         free(commands);
@@ -626,6 +640,11 @@ static int step_live_session(ClashSession *session, char **rest) {
     departure_count = 0;
     if (fields & LIVE_ACTOR_VISUALS) clash_watch_actor_exits(observe_exit);
     ClashSpent spent;
+#ifdef CLASH_RL_PROFILE
+    spent.profile = fields & LIVE_PROFILE;
+    spent.step_ns = 0;
+    long long begin = spent.profile ? profile_ns() : 0;
+#endif
     int status = clash_live_interval(session, tick, commands, length, building_view ? &frame : NULL,
                                    actor_view ? &actor_frame : NULL, actor_health, &result, &receipts,
                                    projectile_view || spell_view ? &capture : NULL, defense_view ? &defense_capture : NULL,
@@ -638,6 +657,9 @@ static int step_live_session(ClashSession *session, char **rest) {
         /* Success. The same release path follows both encodings. */
 #endif
     } else {
+#ifdef CLASH_RL_PROFILE
+        long long captured = spent.profile ? profile_ns() : 0;
+#endif
         print_result(&result);
         fputs(",\"commandApplied\":[", stdout);
         for (int32_t index = 0; index < receipts.count; index++) {
@@ -680,6 +702,12 @@ static int step_live_session(ClashSession *session, char **rest) {
             }
             fputc(']', stdout);
         }
+#ifdef CLASH_RL_PROFILE
+        if (spent.profile) {
+            printf(",\"profileNs\":[%lld,%lld,%lld]", (long long)spent.step_ns,
+                   captured - begin, profile_ns() - captured);
+        }
+#endif
         puts("}");
     }
     free(commands);
