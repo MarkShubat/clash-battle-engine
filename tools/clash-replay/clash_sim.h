@@ -218,6 +218,16 @@ int clash_live_visual(ClashSession *session, int32_t target_tick, const char *co
                       ClashFrame *frame, ClashActorFrame *actors, int include_actor_health, ClashResult *result,
                       ClashCommandReceipts *receipts, ClashProjectileCapture *projectiles, ClashDefenseCapture *defenses,
                       ClashActorVisual **visuals);
+
+typedef struct {
+    int32_t count;
+    int32_t ids[512];
+} ClashSpent;
+// Unique traps seen on even ticks in (current_tick, target_tick].
+int clash_live_interval(ClashSession *session, int32_t target_tick, const char *commands, int32_t length,
+                      ClashFrame *frame, ClashActorFrame *actors, int include_actor_health, ClashResult *result,
+                      ClashCommandReceipts *receipts, ClashProjectileCapture *projectiles, ClashDefenseCapture *defenses,
+                      ClashActorVisual **visuals, ClashSpent *spent);
 int32_t clash_recalled_groups(ClashSession *session, ClashRecallGroup *groups, int32_t capacity);
 void clash_release_frames(ClashFrame *frames, int32_t count);
 void clash_release_actor_frames(ClashActorFrame *frames, int32_t count);

@@ -125,6 +125,7 @@ class _Worker:
             self.defenses_version = hello.get("defensesVersion")
             self.recall_version = hello.get("recallVersion")
             self.live_version = hello.get("liveVersion")
+            self.spent_version = hello.get("spentVersion")
         except BaseException:
             self.close()
             raise
@@ -244,7 +245,7 @@ class ReplaySession:
         return self._update(self._request(f"STEP {tick} 1 {source} {x} {y}"), deployment)
 
     def live_step(self, target_tick, commands=(), *, buildings=True, actors=True, actor_health=True,
-                  projectiles=False, spells=False, defenses=False, recalls=False, actor_visuals=False):
+                  projectiles=False, spells=False, defenses=False, recalls=False, actor_visuals=False, spent=False):
         """Queue native replay commands at the current tick and read optional native state.
 
         Commands use ``c.base.t``, or ``c.t`` for siege release. The target must
@@ -279,6 +280,10 @@ class ReplaySession:
         fields |= int(bool(defenses)) << 5
         fields |= int(bool(recalls)) << 6
         fields |= int(bool(actor_visuals)) << 7
+        if spent:
+            if self._worker.spent_version != 1:
+                raise SimulationError("Worker lacks interval trap capture.")
+            fields |= 512
         result = self._request(f"LIVE {target_tick} {fields} {len(data)}", data)
         if "frame" in result:
             return self._update(result)

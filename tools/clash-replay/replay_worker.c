@@ -21,7 +21,7 @@
 enum { MAX_DOCUMENT = 16 * 1024 * 1024, MAX_HEADER = 128 + 12 * CLASH_VISUAL_SAMPLES };
 enum { VIEW_HEALTH = 1, VIEW_DESTRUCTION = 2 };
 enum { LIVE_BUILDINGS = 1, LIVE_ACTORS = 2, LIVE_ACTOR_HEALTH = 4, LIVE_PROJECTILES = 8, LIVE_SPELLS = 16, LIVE_DEFENSES = 32,
-       LIVE_RECALL_GROUPS = 64, LIVE_ACTOR_VISUALS = 128,
+       LIVE_RECALL_GROUPS = 64, LIVE_ACTOR_VISUALS = 128, LIVE_SPENT = 512,
 #ifdef CLASH_LIVE_DELTA
        LIVE_BUILDING_DELTA = 256,
 #else
@@ -592,9 +592,9 @@ static int step_live_session(ClashSession *session, char **rest) {
         send_status(400);
         return 0;
     }
-    if (tick < 0 || fields < 0 || fields > (LIVE_BUILDINGS | LIVE_ACTORS | LIVE_ACTOR_HEALTH | LIVE_PROJECTILES |
+    if (tick < 0 || fields < 0 || (fields & ~(LIVE_SPENT | LIVE_BUILDINGS | LIVE_ACTORS | LIVE_ACTOR_HEALTH | LIVE_PROJECTILES |
                                            LIVE_SPELLS | LIVE_DEFENSES | LIVE_RECALL_GROUPS | LIVE_ACTOR_VISUALS |
-                                           LIVE_BUILDING_DELTA) ||
+                                           LIVE_BUILDING_DELTA)) ||
         ((fields & LIVE_BUILDING_DELTA) && !(fields & LIVE_BUILDINGS)) ||
         ((fields & (LIVE_ACTOR_HEALTH | LIVE_ACTOR_VISUALS)) && !(fields & LIVE_ACTORS))) {
         free(commands);
@@ -625,15 +625,16 @@ static int step_live_session(ClashSession *session, char **rest) {
     ClashActorVisual *visuals = NULL;
     departure_count = 0;
     if (fields & LIVE_ACTOR_VISUALS) clash_watch_actor_exits(observe_exit);
-    int status = clash_live_visual(session, tick, commands, length, building_view ? &frame : NULL,
+    ClashSpent spent;
+    int status = clash_live_interval(session, tick, commands, length, building_view ? &frame : NULL,
                                    actor_view ? &actor_frame : NULL, actor_health, &result, &receipts,
                                    projectile_view || spell_view ? &capture : NULL, defense_view ? &defense_capture : NULL,
-                                   fields & LIVE_ACTOR_VISUALS ? &visuals : NULL);
+                                   fields & LIVE_ACTOR_VISUALS ? &visuals : NULL, fields & LIVE_SPENT ? &spent : NULL);
     if (fields & LIVE_ACTOR_VISUALS) clash_watch_actor_exits(NULL);
     if (status != 0) {
         send_status(status);
 #ifdef CLASH_REPLY_WIRE
-    } else if (wire_reply(fields, &result, &receipts, &frame, &actor_frame, session)) {
+    } else if (!(fields & LIVE_SPENT) && wire_reply(fields, &result, &receipts, &frame, &actor_frame, session)) {
         /* Success. The same release path follows both encodings. */
 #endif
     } else {
@@ -662,6 +663,11 @@ static int step_live_session(ClashSession *session, char **rest) {
         }
         if (projectile_view) print_projectiles(&capture);
         if (spell_view) print_spells(&spell_capture);
+        if (fields & LIVE_SPENT) {
+            fputs(",\"spentTrapIds\":[", stdout);
+            for (int32_t i = 0; i < spent.count; ++i) printf("%s%d", i ? "," : "", spent.ids[i]);
+            fputc(']', stdout);
+        }
         if (defense_view) print_defenses(&defense_capture);
         if (fields & LIVE_RECALL_GROUPS) {
             ClashRecallGroup groups[2 * CLASH_RECALL_GROUP_LIMIT];
@@ -737,7 +743,7 @@ int main(int argc, char **argv) {
         send_status(status);
         return EXIT_FAILURE;
     }
-    printf("{\"status\":0,\"version\":1,\"viewVersion\":1,\"actorsVersion\":1,\"actorVisualsVersion\":1,\"visualSamples\":%d,\"liveVersion\":1,\"projectilesVersion\":1,\"spellsVersion\":1,\"defensesVersion\":1,\"recallVersion\":1,"
+    printf("{\"status\":0,\"version\":1,\"viewVersion\":1,\"actorsVersion\":1,\"actorVisualsVersion\":1,\"visualSamples\":%d,\"liveVersion\":1,\"spentVersion\":1,\"projectilesVersion\":1,\"spellsVersion\":1,\"defensesVersion\":1,\"recallVersion\":1,"
 #if defined(__x86_64__) || defined(_M_X64)
            "\"districtReplayVersion\":1,"
 #endif

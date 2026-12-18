@@ -524,9 +524,27 @@ static int context_finished(const ReplayContext *context) {
     return ((const uint8_t *)context->storage)[0xc] != 0;
 }
 
+// The final defense frame is still sampled separately for the observer.
+static int collect_spent(void *world, ClashSpent *spent) {
+    void *home = active_objects(world);
+    void *vector = home ? read_pointer(home, 0x20) : NULL;
+    int32_t count = visible_vector(vector);
+    void **traps = count ? read_pointer(vector, 0) : NULL;
+    for (int32_t i = 0; i < count; ++i) {
+        if (!traps[i] || read_integer(traps[i], 0x13c) != 1) continue;
+        int32_t id = read_integer(traps[i], 0x30);
+        int32_t j = 0;
+        while (j < spent->count && spent->ids[j] != id) ++j;
+        if (j < spent->count) continue;
+        if (j == 512) return REPLAY_DOCUMENT_STEP_FAILED;
+        spent->ids[spent->count++] = id;
+    }
+    return REPLAY_DOCUMENT_OK;
+}
+
 static int advance_session(ClashSession *session, int32_t tick, int32_t target_tick, int stop_at_finish,
-                           ClashProjectileCapture *projectiles) {
-    GameTime begin, end;
+                           ClashProjectileCapture *projectiles, ClashSpent *spent) {
+    GameTime begin = {0}, end = {0};
     read_clock(MONOTONIC_CLOCK, &begin);
     ReplayContext *context = &session->context;
     while (tick < target_tick && read_integer(context->storage, 0) == 5 &&
@@ -537,6 +555,9 @@ static int advance_session(ClashSession *session, int32_t tick, int32_t target_t
             if (stop_at_finish && context_finished(context)) {
                 break;
             }
+            return REPLAY_DOCUMENT_STEP_FAILED;
+        }
+        if (spent && (next != tick + 1 || (!(next & 1) && collect_spent(context->world, spent)))) {
             return REPLAY_DOCUMENT_STEP_FAILED;
         }
         tick = next;
@@ -566,7 +587,7 @@ int clash_step(ClashSession *session, int32_t target_tick, const ClashDeployment
             return status;
         }
     }
-    return advance_session(session, tick, target_tick, 0, NULL);
+    return advance_session(session, tick, target_tick, 0, NULL, NULL);
 }
 
 static int32_t live_field(const GameObject *object, const char *name) {
@@ -797,7 +818,7 @@ static int siege_opened(const LiveCommand *command, const ClashActorFrame *befor
 }
 
 static int advance_with_receipt(ClashSession *session, int32_t tick, const LiveCommand *command, int8_t *applied,
-                                ClashProjectileCapture *projectiles) {
+                                ClashProjectileCapture *projectiles, ClashSpent *spent) {
     int deployment = command->type == PLACE_ATTACKER || command->type == CAST_SPELL;
     int hero_power = command->type == HERO_ABILITY;
     int siege_release = command->type == SIEGE_RELEASE;
@@ -816,7 +837,7 @@ static int advance_with_receipt(ClashSession *session, int32_t tick, const LiveC
     if (read_actors) {
         snapshot_actors(&runtime, session->context.world, &before_actors, siege_release, 0, NULL);
     }
-    int status = advance_session(session, tick, tick + 1, 1, projectiles);
+    int status = advance_session(session, tick, tick + 1, 1, projectiles, spent);
     if (status == REPLAY_DOCUMENT_OK) {
         if (deployment) {
             int32_t after = deployment_quantity(session, command);
@@ -868,6 +889,15 @@ int clash_live_visual(ClashSession *session, int32_t target_tick, const char *co
                       ClashFrame *frame, ClashActorFrame *actors, int include_actor_health, ClashResult *result,
                       ClashCommandReceipts *receipts, ClashProjectileCapture *projectiles, ClashDefenseCapture *defenses,
                       ClashActorVisual **visuals) {
+    return clash_live_interval(session, target_tick, commands, length, frame, actors, include_actor_health,
+                               result, receipts, projectiles, defenses, visuals, NULL);
+}
+
+int clash_live_interval(ClashSession *session, int32_t target_tick, const char *commands, int32_t length,
+                      ClashFrame *frame, ClashActorFrame *actors, int include_actor_health, ClashResult *result,
+                      ClashCommandReceipts *receipts, ClashProjectileCapture *projectiles, ClashDefenseCapture *defenses,
+                      ClashActorVisual **visuals, ClashSpent *spent) {
+    if (spent) spent->count = 0;
     if (!session || active_session != session || !session->context.world || !result) {
         return SIM_NOT_READY;
     }
@@ -890,14 +920,14 @@ int clash_live_visual(ClashSession *session, int32_t target_tick, const char *co
             return status;
         }
         if (single.type) {
-            status = advance_with_receipt(session, tick, &single, &receipts->applied[0], projectiles);
+            status = advance_with_receipt(session, tick, &single, &receipts->applied[0], projectiles, spent);
             if (status != REPLAY_DOCUMENT_OK) {
                 return status;
             }
             tick = read_integer(context->world, 0x60);
         }
     }
-    int status = advance_session(session, tick, target_tick, 1, projectiles);
+    int status = advance_session(session, tick, target_tick, 1, projectiles, spent);
     if (status == REPLAY_DOCUMENT_OK && defenses) {
         capture_defenses(&runtime, context->world, defenses, read_integer(context->world, 0x60));
     }
